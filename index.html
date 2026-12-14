@@ -1,0 +1,217 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>變異效應預測器 Variant Effect Predictor</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#160d14;color:#f7eaf2}
+header{padding:22px 16px;background:linear-gradient(135deg,#4a1030,#8a2456 60%,#c94f7c)}h1{margin:0;font-size:clamp(22px,5vw,36px)}header p{opacity:.93;max-width:920px;line-height:1.6}
+.banner{background:#5c1a1a;border:1px solid #ff8fa3;color:#ffe3e8;border-radius:12px;padding:12px 16px;font-weight:700;line-height:1.6}
+main{max-width:1100px;margin:auto;padding:14px;display:grid;gap:14px}.card{background:#241222;border:1px solid #4d2545;border-radius:16px;padding:16px}
+textarea,input,select{font:inherit}textarea{width:100%;min-height:84px;background:#180a16;color:#ffd6e7;border:1px solid #6b3560;border-radius:10px;padding:10px;font-family:ui-monospace,monospace;word-break:break-all}
+input,select{background:#180a16;color:#f7eaf2;border:1px solid #6b3560;border-radius:8px;padding:8px}
+button{background:#ffcf56;color:#331f00;border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer}button.alt{background:#3a1c36;color:#f7eaf2}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}input[type=range]{accent-color:#ffcf56}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{background:#180a16;border-radius:12px;padding:12px}.stat b{font-size:20px;display:block;color:#ffcf56}
+.mono{font-family:ui-monospace,monospace;word-break:break-all}.note{color:#d3a8c4;font-size:13px;line-height:1.7}
+.protein{font-family:ui-monospace,monospace;word-break:break-all;line-height:1.9;background:#180a16;border-radius:10px;padding:10px}
+.changed{background:#c94f7c;color:#fff;border-radius:4px;padding:1px 3px;font-weight:800}.stop{color:#ff8fa3;font-weight:800}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid #4d2545;text-align:left}
+.bar{height:12px;background:#3a1c36;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#7bf1a8,#ffcf56,#ff5d73)}
+canvas{width:100%;height:170px;background:#180a16;border-radius:12px}
+footer{padding:20px;text-align:center;color:#b98aa8;font-size:13px;line-height:1.7}.badge{display:inline-block;padding:2px 9px;border-radius:99px;background:#3a1c36}
+</style></head><body>
+<header><h1>🧫 變異效應預測器</h1><p>輸入編碼序列（CDS）與 SNP／indel：做密碼子翻譯、胺基酸理化性質（疏水性、體積、電荷、極性）變化、保守性與剪接位點檢查，並在多重轉錄本（不同讀框偏移）下聯合判讀，給出示意致病性評分。</p></header>
+<main>
+<div class="banner">⚠️ 非臨床診斷、非醫療建議：本工具評分為示意／教學模型，未使用任何臨床資料庫或 ACMG 準則，不可解讀為致病性判定，更不可用於診斷、治療或遺傳諮詢決策。</div>
+<section class="card"><h2>1. 編碼序列 CDS（ATG 起始）</h2>
+<textarea id="cds" aria-label="CDS 序列"></textarea>
+<div class="row"><button class="alt" id="sample">載入範例 CDS</button><span id="cdsInfo" class="note"></span></div>
+<h2>2. 變異</h2>
+<div class="row"><label>位置（1-based）<input type="number" id="pos" value="10" min="1" style="width:90px"></label>
+<label>參考 REF <input id="ref" value="G" size="8" class="mono"></label>
+<label>替代 ALT <input id="alt" value="A" size="8" class="mono"></label>
+<span class="note">SNP：REF/ALT 各 1 鹼基；插入：REF 用「-」；刪除：ALT 用「-」。</span></div>
+<div class="row" id="presets"></div>
+<div class="row"><label>位點保守性（0=不保守，1=高度保守）<input type="range" id="cons" min="0" max="100" value="70"> <b id="consV">0.70</b></label>
+<label>距剪接邊界（bp，負=內含子側）<input type="number" id="spliceDist" value="40" style="width:80px"></label></div>
+<div class="row"><button id="run">🔬 預測效應</button><span class="note">剪接檢查：變異落在供體 GT（+1/+2）或受體 AG（−2/−1）等經典位置時標記剪接風險（示意規則）。</span></div>
+</section>
+
+<section class="card"><div class="grid" id="stats"></div>
+<h3>示意評分（0 良性傾向 → 100 致病傾向，教學模型）</h3><div class="bar"><i id="scoreBar" style="width:0%"></i></div>
+<p id="verdict" style="font-size:18px;font-weight:700"></p><div id="reasons" class="note"></div></section>
+
+<section class="card"><h2>3. 蛋白質序列對照</h2>
+<p class="note">野生型</p><div class="protein" id="wtProt"></div>
+<p class="note">變異型（粉紅＝改變的胺基酸）</p><div class="protein" id="mutProt"></div>
+<canvas id="cv" width="1000" height="170"></canvas><p class="note">疏水性剖面（Kyte–Doolittle，滑動窗 5）：灰＝野生型，粉紅＝變異型。</p></section>
+
+<section class="card"><h2>4. 多重轉錄本判讀（示意：同一基因體位置在不同讀框偏移下）</h2>
+<table><thead><tr><th>轉錄本</th><th>讀框偏移</th><th>密碼子變化</th><th>胺基酸</th><th>效應類型</th></tr></thead><tbody id="txBody"></tbody></table>
+<p class="note">真實多重轉錄本差異來自外顯子組成與起始位點；此處以讀框偏移示意「同一變異在不同轉錄本效應可完全不同」的概念。</p></section>
+</main>
+<footer>免責聲明：本工具為非營利教育用途，評分為示意／教學模型，非臨床診斷、非醫療建議；任何健康相關疑問請諮詢合格醫療專業人員與臨床遺傳檢測單位。</footer>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const BASES="TCAG";
+const AA_STRING="FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
+const CODON={};let _i=0;
+for(const a of BASES)for(const b of BASES)for(const c of BASES)CODON[a+b+c]=AA_STRING[_i++];
+// name, hydrophobicity (Kyte-Doolittle), volume (Å³ approx), charge, polarity
+const AA={
+ A:["丙胺酸 Ala",1.8,88.6,0,"非極性"],R:["精胺酸 Arg",-4.5,173.4,1,"極性"],N:["天門冬醯胺 Asn",-3.5,114.1,0,"極性"],
+ D:["天門冬胺酸 Asp",-3.5,111.1,-1,"極性"],C:["半胱胺酸 Cys",2.5,108.5,0,"極性"],Q:["麩醯胺 Gln",-3.5,143.8,0,"極性"],
+ E:["麩胺酸 Glu",-3.5,138.4,-1,"極性"],G:["甘胺酸 Gly",-0.4,60.1,0,"非極性"],H:["組胺酸 His",-3.2,153.2,0.5,"極性"],
+ I:["異白胺酸 Ile",4.5,166.7,0,"非極性"],L:["白胺酸 Leu",3.8,166.7,0,"非極性"],K:["離胺酸 Lys",-3.9,168.6,1,"極性"],
+ M:["甲硫胺酸 Met",1.9,162.9,0,"非極性"],F:["苯丙胺酸 Phe",2.8,189.9,0,"非極性"],P:["脯胺酸 Pro",-1.6,112.7,0,"非極性"],
+ S:["絲胺酸 Ser",-0.8,89.0,0,"極性"],T:["蘇胺酸 Thr",-0.7,116.1,0,"極性"],W:["色胺酸 Trp",-0.9,227.8,0,"非極性"],
+ Y:["酪胺酸 Tyr",-1.3,193.6,0,"極性"],V:["纈胺酸 Val",4.2,140.0,0,"非極性"],"*":["終止 Stop",0,0,0,"終止"]};
+function cleanSeq(s){return String(s||"").toUpperCase().replace(/[^ACGT]/g,"");}
+function translate(cds,frame){
+ cds=cleanSeq(cds);frame=frame||0;let p="";
+ for(let i=frame;i+3<=cds.length;i+=3)p+=CODON[cds.slice(i,i+3)]||"X";
+ return p;
+}
+function applyVariant(cds,pos,ref,alt){
+ cds=cleanSeq(cds);ref=String(ref||"").toUpperCase();alt=String(alt||"").toUpperCase();
+ const idx=pos-1;
+ if(ref==="-"||ref===""){ // insertion after pos
+  return {mut:cds.slice(0,pos)+cleanSeq(alt)+cds.slice(pos),type:"insertion",refOk:true};
+ }
+ const actual=cds.slice(idx,idx+ref.length);
+ if(alt==="-"||alt==="")return {mut:cds.slice(0,idx)+cds.slice(idx+ref.length),type:"deletion",refOk:actual===ref,actual};
+ return {mut:cds.slice(0,idx)+cleanSeq(alt)+cds.slice(idx+ref.length),
+  type:ref.length===1&&alt.length===1?"SNV":"indel",refOk:actual===ref,actual};
+}
+/* Grantham-like physicochemical distance from property deltas (teaching approx) */
+function propertyDistance(a,b){
+ if(a===b)return 0;if(!AA[a]||!AA[b]||a==="*"||b==="*")return 100;
+ const dH=Math.abs(AA[a][1]-AA[b][1])/9, dV=Math.abs(AA[a][2]-AA[b][2])/170,
+       dC=Math.abs(AA[a][3]-AA[b][3])/2, dP=AA[a][4]!==AA[b][4]?1:0;
+ return Math.round(100*Math.min(1,0.38*dH+0.27*dV+0.25*dC+0.35*dP));
+}
+function spliceRisk(dist){
+ // dist: bp from exon-intron boundary; +1/+2 donor GT, -1/-2 acceptor AG (示意)
+ if(dist===1||dist===2)return{level:"high",label:"剪接供體經典位點（GT）"};
+ if(dist===-1||dist===-2)return{level:"high",label:"剪接受體經典位點（AG）"};
+ if(Math.abs(dist)<=8)return{level:"moderate",label:"剪接區附近（±8 bp）"};
+ return{level:"low",label:"遠離剪接邊界"};
+}
+function classify(wtAA,mutAA,frameshift){
+ if(frameshift)return"frameshift 讀框位移";
+ if(wtAA===mutAA)return"synonymous 同義";
+ if(wtAA!=="*"&&mutAA==="*")return"nonsense 無義（提前終止）";
+ if(wtAA==="*"&&mutAA!=="*")return"stop-lost 終止遺失";
+ if(wtAA==="M")return"start-lost 起始遺失";
+ return"missense 錯義";
+}
+function predict(cds,pos,ref,alt,opts){
+ opts=opts||{};const cons=opts.conservation==null?0.7:opts.conservation;
+ const spliceDist=opts.spliceDist==null?40:opts.spliceDist;
+ cds=cleanSeq(cds);
+ const {mut,type,refOk,actual}=applyVariant(cds,pos,ref,alt);
+ const wtProt=translate(cds),mutProt=translate(mut);
+ const codonIdx=Math.floor((pos-1)/3);
+ const wtCodon=cds.slice(codonIdx*3,codonIdx*3+3);
+ const mutCodon=mut.slice(codonIdx*3,codonIdx*3+3);
+ const wtAA=wtProt[codonIdx]||"?",mutAA=mutProt[codonIdx]||"?";
+ const lenDiff=mut.length-cds.length;
+ const frameshift=lenDiff%3!==0;
+ const effect=classify(wtAA,mutAA,frameshift);
+ const dist=propertyDistance(wtAA,mutAA);
+ const splice=spliceRisk(spliceDist);
+ // 示意評分模型
+ let score=5;const reasons=[];
+ if(effect.startsWith("synonymous")){score+=4;reasons.push("同義變異，胺基酸不變（仍可能影響剪接/摺疊，示意低分）");}
+ if(effect.startsWith("missense")){score+=18+dist*0.45;reasons.push("錯義：理化距離 "+dist+"/100");}
+ if(effect.startsWith("nonsense")){score+=62;reasons.push("提前終止，蛋白截短");}
+ if(effect.startsWith("stop-lost")){score+=45;reasons.push("終止密碼子遺失，蛋白延長");}
+ if(effect.startsWith("start-lost")){score+=58;reasons.push("起始甲硫胺酸遺失");}
+ if(frameshift){score+=60;reasons.push("讀框位移，下游胺基酸全變");}
+ if(!frameshift&&(type==="insertion"||type==="deletion")){score+=26;reasons.push("框內 indel（"+lenDiff+" bp）");}
+ if(effect.startsWith("missense")||frameshift){score+=cons*22;reasons.push("保守性 "+cons.toFixed(2)+" 加權");}
+ if(splice.level==="high"){score+=38;reasons.push(splice.label);}
+ else if(splice.level==="moderate"){score+=14;reasons.push(splice.label);}
+ // truncation fraction
+ const wtStop=wtProt.indexOf("*"),mutStop=mutProt.indexOf("*");
+ if(wtStop>0&&mutStop>=0&&mutStop<wtStop)reasons.push("蛋白長度 "+wtStop+" → "+mutStop+" aa");
+ score=Math.max(0,Math.min(100,Math.round(score)));
+ const verdict=score>=70?"致病傾向（示意）":score>=40?"意義未明 VUS 傾向（示意）":"良性傾向（示意）";
+ // multi-transcript (frame offsets)
+ const transcripts=[0,1,2].map(f=>{
+  const wp=translate(cds,f),mp=translate(mut,f);
+  const ci=Math.floor((pos-1-f)/3);
+  const wa=ci>=0?wp[ci]||"?":"—",ma=ci>=0?mp[ci]||"?":"—";
+  return {name:"TX-"+(f+1),frame:f,wtCodon:ci>=0?cds.slice(f+ci*3,f+ci*3+3):"—",
+   mutCodon:ci>=0?mut.slice(f+ci*3,f+ci*3+3):"—",wtAA:wa,mutAA:ma,
+   effect:ci<0?"位於轉錄本上游":classify(wa,ma,frameshift)};
+ });
+ return {cds,mut,type,refOk,actual,wtProt,mutProt,codonIdx,wtCodon,mutCodon,wtAA,mutAA,
+  effect,frameshift,lenDiff,propertyDistance:dist,splice,score,verdict,reasons,transcripts,
+  wtStop,mutStop};
+}
+function hydroProfile(prot,win){
+ win=win||5;const out=[];const stop=prot.indexOf("*");const p=stop>=0?prot.slice(0,stop):prot;
+ for(let i=0;i<p.length;i++){let s=0,n=0;for(let j=i-win;j<=i+win;j++)if(p[j]&&AA[p[j]]){s+=AA[p[j]][1];n++;}out.push(n?s/n:0);}
+ return out;
+}
+const SAMPLE="ATGGCTTCTGAACGTGACCTGAAGGCTTCTGGTAAACTGGTTGCTGTTGCTTCTGGTGACGGTGAAGTTGGTGTTGTTGCTGGTGGTGAAGTTGGTGCTGTTGCTTCTTAA";
+let last=null;
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function protHTML(wt,mut,isMut){
+ let h="";const L=isMut?mut.length:wt.length;
+ for(let i=0;i<L;i++){const c=(isMut?mut:wt)[i];
+  const changed=isMut&&wt[i]!==c;
+  h+=`<span class="${changed?"changed":c==="*"?"stop":""}">${esc(c)}</span>`;}
+ return h||"（空）";
+}
+function drawHydro(){
+ const cv=$("cv");if(!cv||!cv.getContext||!last)return;let ctx;try{ctx=cv.getContext("2d");}catch(e){return;}if(!ctx)return;
+ const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+ const line=(prof,color)=>{if(prof.length<2)return;ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+  prof.forEach((v,i)=>{const x=30+(W-60)*i/(prof.length-1),y=H/2-v*(H/2-16)/4.5;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();};
+ ctx.strokeStyle="#4d2545";ctx.beginPath();ctx.moveTo(20,H/2);ctx.lineTo(W-20,H/2);ctx.stroke();
+ line(hydroProfile(last.wtProt),"#9a7b8f");line(hydroProfile(last.mutProt),"#ff7ba9");
+ ctx.fillStyle="#d3a8c4";ctx.font="12px sans-serif";ctx.fillText("疏水 ↑",24,18);ctx.fillText("親水 ↓",24,H-10);
+}
+function run(){
+ const cds=cleanSeq($("cds").value);
+ $("cdsInfo").textContent="長度 "+cds.length+" bp（"+Math.floor(cds.length/3)+" 密碼子），野生型蛋白 "+translate(cds).length+" aa"+(cds.startsWith("ATG")?"":"，⚠️ 未以 ATG 起始");
+ last=predict(cds,+$("pos").value||1,$("ref").value.trim(),$("alt").value.trim(),
+  {conservation:+$("cons").value/100,spliceDist:+$("spliceDist").value});
+ const r=last;
+ $("stats").innerHTML=[["效應類型",r.effect],["密碼子",r.wtCodon+" → "+r.mutCodon],
+  ["胺基酸",(AA[r.wtAA]?AA[r.wtAA][0]:r.wtAA)+" → "+(AA[r.mutAA]?AA[r.mutAA][0]:r.mutAA)],
+  ["理化距離",r.propertyDistance+"/100"],["剪接風險",r.splice.label],
+  ["REF 核對",r.refOk?"✓ 相符":"✗ 不符（實際 "+(r.actual||"?")+"）"]]
+  .map(x=>`<div class="stat"><b>${esc(x[1])}</b>${x[0]}</div>`).join("");
+ $("scoreBar").style.width=r.score+"%";
+ $("verdict").textContent="示意評分 "+r.score+"/100 — "+r.verdict;
+ $("reasons").innerHTML=r.reasons.map(x=>"• "+esc(x)).join("<br>");
+ $("wtProt").innerHTML=protHTML(r.wtProt,r.mutProt,false);
+ $("mutProt").innerHTML=protHTML(r.wtProt,r.mutProt,true);
+ $("txBody").innerHTML=r.transcripts.map(t=>`<tr><td>${t.name}</td><td>+${t.frame}</td><td class="mono">${esc(t.wtCodon)} → ${esc(t.mutCodon)}</td><td>${esc(t.wtAA)} → ${esc(t.mutAA)}</td><td>${esc(t.effect)}</td></tr>`).join("");
+ drawHydro();
+}
+const PRESETS=[["同義 GCT→GCC",6,"T","C"],["錯義（電荷反轉 Glu→Lys）",10,"G","A"],["無義（提前終止）",null,null,null],
+ ["框內插入 3bp",30,"-","GGT"],["讀框位移刪除 1bp",30,"T","-"],["剪接供體 +1",10,"G","A"]];
+function findNonsense(){
+ const cds=cleanSeq($("cds").value);
+ for(let i=0;i+3<=cds.length;i+=3){const cod=cds.slice(i,i+3);
+  for(let j=0;j<3;j++)for(const b of"ACGT"){if(b===cod[j])continue;
+   const m=cod.slice(0,j)+b+cod.slice(j+1);if(CODON[m]==="*"&&CODON[cod]!=="*")return{pos:i+j+1,ref:cod[j],alt:b};}}
+ return{pos:10,ref:"G",alt:"A"};
+}
+$("presets").innerHTML=PRESETS.map((p,i)=>`<button class="alt" data-p="${i}">${esc(p[0])}</button>`).join("");
+document.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{
+ const p=PRESETS[+b.dataset.p];
+ if(p[1]==null){const n=findNonsense();$("pos").value=n.pos;$("ref").value=n.ref;$("alt").value=n.alt;}
+ else{$("pos").value=p[1];$("ref").value=p[2];$("alt").value=p[3];}
+ if(p[0].includes("剪接"))$("spliceDist").value=1; else $("spliceDist").value=40;
+ run();
+});
+$("sample").onclick=()=>{$("cds").value=SAMPLE;run();};
+$("run").onclick=run;
+$("cons").oninput=()=>{$("consV").textContent=(+$("cons").value/100).toFixed(2);run();};
+for(const id of["pos","ref","alt","spliceDist","cds"])$(id).onchange=run;
+$("cds").value=SAMPLE;run();
+window.__app={CODON,AA,cleanSeq,translate,applyVariant,propertyDistance,spliceRisk,classify,predict,hydroProfile,SAMPLE,get last(){return last;},run};
+</script></body></html>
